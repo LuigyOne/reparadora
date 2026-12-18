@@ -1,0 +1,10 @@
+reparadora-sd
+	5SiuDdILoLb69ORw
+
+Telegram
+	ReparaDORA Santo Domingo
+	ReparaDoraSD_bot
+
+	Use this token to access the HTTP API:
+	9029071486:AAFZbfzc-LyPMiS_qj3Aye5pXoy3FxWsCt8
+	Keep your token secure and store it safely, it can be used by anyone to control your bot.	
