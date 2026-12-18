@@ -1,0 +1,255 @@
+import { NextResponse } from 'next/server';
+import { createClient } from '@supabase/supabase-js';
+
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.SUPABASE_SERVICE_ROLE_KEY!
+);
+
+const TELEGRAM_API = `https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}`;
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+
+async function sendMessage(chatId: number, text: string, extra: Record<string, any> = {}) {
+  await fetch(`${TELEGRAM_API}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: chatId,
+      text,
+      parse_mode: 'HTML',
+      ...extra,
+    }),
+  });
+}
+
+async function clasificarFallaConIA(texto: string) {
+  if (!GEMINI_API_KEY) {
+    return {
+      electrodomestico: 'lavadora',
+      posible_falla: 'Revisión técnica general requerida',
+      urgencia: 'media',
+    };
+  }
+
+  try {
+    const prompt = `Eres un asistente técnico de línea blanca (ReparaDORA) en Ecuador.
+Clasifica este problema de un cliente en JSON estricto sin markdown:
+"${texto}"
+
+Devuelve exactamente estas llaves:
+- electrodomestico: uno de ["lavadora", "secadora", "refrigeradora", "congelador", "aire_acondicionado", "cocina", "horno", "microondas", "licuadora"]
+- posible_falla: explicación corta en 1 frase
+- urgencia: "baja", "media" o "alta"`;
+
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: 'application/json' },
+        }),
+      }
+    );
+
+    const data = await res.json();
+    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+    return JSON.parse(raw);
+  } catch {
+    return {
+      electrodomestico: 'lavadora',
+      posible_falla: 'Revisión técnica general requerida',
+      urgencia: 'media',
+    };
+  }
+}
+
+export async function POST(req: Request) {
+  try {
+    const update = await req.json();
+    const message = update.message;
+    if (!message) return NextResponse.json({ ok: true });
+
+    const chatId = message.chat.id;
+    const from = message.from;
+    const text = message.text?.trim() || '';
+
+    // 1. Registrar/actualizar usuario automáticamente en Supabase
+    await supabase.from('usuarios').upsert(
+      {
+        telegram_id: from.id,
+        username: from.username || null,
+        nombre: [from.first_name, from.last_name].filter(Boolean).join(' ') || 'Usuario',
+      },
+      { onConflict: 'telegram_id' }
+    );
+
+    // 2. Comando /start (con o sin enlace profundo de aval)
+    if (text.startsWith('/start')) {
+      const parts = text.split(' ');
+      if (parts[1] && parts[1].startsWith('aval_')) {
+        const tecnicoId = Number(parts[1].replace('aval_', ''));
+        if (tecnicoId === from.id) {
+          await sendMessage(chatId, 'No puedes auto-avalarte. Comparte este enlace con un cliente real.');
+          return NextResponse.json({ ok: true });
+        }
+
+        const { error } = await supabase.from('avales').insert({
+          tecnico_id: tecnicoId,
+          cliente_id: from.id,
+          comentario: 'Aval verificado vía Telegram',
+        });
+
+        if (error) {
+          await sendMessage(chatId, 'Ya habías avalado a este técnico o el enlace no es válido.');
+        } else {
+          await sendMessage(
+            chatId,
+            '¡Gracias por tu respaldo! Tu aval ha sido registrado en el grafo de confianza de <b>ReparaDORA</b>.'
+          );
+          const { data: tec } = await supabase
+            .from('tecnicos')
+            .select('avales_count, certificado')
+            .eq('telegram_id', tecnicoId)
+            .single();
+
+          if (tec) {
+            const msg = tec.certificado
+              ? `¡Felicidades! Ya alcanzaste <b>${tec.avales_count}/3 avales</b>. Tu perfil ahora está <b>CERTIFICADO</b> y visible en el mapa de Santo Domingo.`
+              : `Recibiste un nuevo aval. Progreso actual: <b>${tec.avales_count}/3 avales</b> para certificarte.`;
+            await sendMessage(tecnicoId, msg);
+          }
+        }
+        return NextResponse.json({ ok: true });
+      }
+
+      await sendMessage(
+        chatId,
+        `¡Hola <b>${from.first_name}</b>! Bienvenido a <b>ReparaDORA Santo Domingo</b>.\n\n` +
+          `<b>¿Qué necesitas hoy?</b>\n` +
+          `• Escríbeme la falla de tu equipo (ej: <i>"mi lavadora no centrifuga"</i>) y nuestra IA te diagnosticará.\n` +
+          `• Envía /tecnico si quieres registrarte o ver tu enlace para conseguir tus 3 avales.`
+      );
+      return NextResponse.json({ ok: true });
+    }
+
+    // 3. Comando /tecnico (Perfil y enlace de avales)
+    if (text === '/tecnico') {
+      await supabase.from('tecnicos').upsert(
+        {
+          telegram_id: from.id,
+          especialidades: ['lavadora', 'refrigeradora'],
+          descripcion: 'Técnico registrado vía Telegram',
+        },
+        { onConflict: 'telegram_id' }
+      );
+
+      const { data: tec } = await supabase
+        .from('tecnicos')
+        .select('avales_count, certificado')
+        .eq('telegram_id', from.id)
+        .single();
+
+      const botUser = process.env.TELEGRAM_BOT_USERNAME || 'ReparaDoraSD_bot';
+      const linkAval = `https://t.me/${botUser}?start=aval_${from.id}`;
+
+      await sendMessage(
+        chatId,
+        `<b>Tu Perfil Técnico ReparaDORA</b>\n` +
+          `Estado: ${tec?.certificado ? '✅ CERTIFICADO' : '⏳ En verificación'}\n` +
+          `Avales: <b>${tec?.avales_count ?? 0}/3</b>\n\n` +
+          `Comparte este enlace con 3 clientes anteriores para que te avalen:\n${linkAval}`
+      );
+      return NextResponse.json({ ok: true });
+    }
+
+    // 4. Recepción de ubicación GPS nativa de Telegram
+    if (message.location) {
+      const { latitude, longitude } = message.location;
+
+      await supabase
+        .from('usuarios')
+        .update({ lat: latitude, lng: longitude })
+        .eq('telegram_id', from.id);
+
+      // Buscar la última solicitud abierta del usuario para filtrar por electrodoméstico
+      const { data: ultimaSol } = await supabase
+        .from('solicitudes')
+        .select('id, electrodomestico')
+        .eq('usuario_id', from.id)
+        .order('creado_en', { ascending: false })
+        .limit(1)
+        .single();
+
+      if (ultimaSol) {
+        await supabase
+          .from('solicitudes')
+          .update({ lat: latitude, lng: longitude })
+          .eq('id', ultimaSol.id);
+      }
+
+      const { data: tecnicos } = await supabase.rpc('buscar_tecnicos_cercanos', {
+        user_lat: latitude,
+        user_lng: longitude,
+        esp_filtro: ultimaSol?.electrodomestico || null,
+      });
+
+      if (!tecnicos || tecnicos.length === 0) {
+        await sendMessage(
+          chatId,
+          'No encontré técnicos certificados cerca para esa especialidad. Intenta de nuevo en unos minutos.'
+        );
+        return NextResponse.json({ ok: true });
+      }
+
+      let respuesta = `<b>Técnicos certificados más cercanos a ti:</b>\n\n`;
+      for (const t of tecnicos) {
+        respuesta +=
+          `<b>${t.nombre}</b> (${t.distancia_km} km)\n` +
+          `Avales: ${t.avales_count} | Rating: ${t.rating}\n` +
+          `Tel: ${t.telefono || 'Vía Telegram'}\n\n`;
+      }
+
+      await sendMessage(chatId, respuesta, {
+        reply_markup: { remove_keyboard: true },
+      });
+      return NextResponse.json({ ok: true });
+    }
+
+    // 5. Texto libre: Diagnóstico con IA y solicitud de ubicación
+    if (text.length > 5) {
+      const diag = await clasificarFallaConIA(text);
+
+      await supabase.from('solicitudes').insert({
+        usuario_id: from.id,
+        tipo: 'cliente_reparacion',
+        electrodomestico: diag.electrodomestico,
+        descripcion: text,
+        diagnostico_ia: diag,
+        urgencia: diag.urgencia,
+      });
+
+      await sendMessage(
+        chatId,
+        `<b>Diagnóstico preliminar IA</b>\n` +
+          `Equipo: <b>${diag.electrodomestico}</b>\n` +
+          `Posible falla: ${diag.posible_falla}\n` +
+          `Urgencia: <b>${diag.urgencia}</b>\n\n` +
+          `Toca el botón de abajo para enviarme tu ubicación y mostrarte a los técnicos certificados más cercanos.`,
+        {
+          reply_markup: {
+            keyboard: [[{ text: 'Compartir mi ubicación', request_location: true }]],
+            resize_keyboard: true,
+            one_time_keyboard: true,
+          },
+        }
+      );
+    }
+
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    console.error('Error en webhook Telegram:', err);
+    return NextResponse.json({ ok: false }, { status: 500 });
+  }
+}
