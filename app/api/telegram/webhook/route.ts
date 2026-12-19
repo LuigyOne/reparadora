@@ -194,8 +194,102 @@ export async function POST(req: Request) {
         `<b>Tu Perfil Técnico ReparaDORA</b>\n` +
           `Estado: ${tec?.certificado ? '✅ CERTIFICADO' : '⏳ En verificación'}\n` +
           `Avales: <b>${tec?.avales_count ?? 0}/3</b>\n\n` +
-          `Comparte este enlace con 3 clientes anteriores para que te avalen:\n${linkAval}`
+          `Comparte este enlace con 3 clientes anteriores para que te avalen:\n${linkAval}\n\n` +
+          `<b>🔐 Zona Privada B2B (solo técnicos):</b>\n` +
+          `• <code>/repuesto detalle</code> — pedir un repuesto\n` +
+          `• <code>/suplencia detalle</code> — ceder un cliente\n` +
+          `• <code>/muro</code> — ver pedidos abiertos`
       );
+      return NextResponse.json({ ok: true });
+    }
+
+    // 3.5 Marketplace B2B privado (solo técnicos registrados)
+    if (text.startsWith('/repuesto') || text.startsWith('/suplencia') || text === '/muro') {
+      const { data: esTecnico } = await supabase
+        .from('tecnicos')
+        .select('telegram_id, certificado')
+        .eq('telegram_id', from.id)
+        .single();
+
+      if (!esTecnico) {
+        await sendMessage(
+          chatId,
+          '🔒 Esta zona es exclusiva para técnicos registrados en <b>ReparaDORA</b>. Envía /tecnico para crear tu perfil.'
+        );
+        return NextResponse.json({ ok: true });
+      }
+
+      // Ver muro privado de necesidades B2B
+      if (text === '/muro') {
+        const { data: items } = await supabase
+          .from('marketplace_b2b')
+          .select('id, tipo, descripcion, creado_en, tecnicos!marketplace_b2b_tecnico_id_fkey(usuarios(nombre))')
+          .eq('estado', 'abierto')
+          .order('creado_en', { ascending: false })
+          .limit(10);
+
+        if (!items || items.length === 0) {
+          await sendMessage(chatId, 'No hay pedidos de repuestos ni suplencias abiertas en este momento.');
+          return NextResponse.json({ ok: true });
+        }
+
+        let muroMsg = `<b>🔐 Muro Privado B2B — Técnicos ReparaDORA</b>\n\n`;
+        for (const item of items) {
+          const icono = item.tipo === 'repuesto' ? '🔩' : '🤝';
+          const autor = (item as any).tecnicos?.usuarios?.nombre || 'Técnico';
+          muroMsg += `${icono} <b>#${item.id} [${item.tipo.toUpperCase()}]</b> — ${autor}\n${item.descripcion}\n\n`;
+        }
+        await sendMessage(chatId, muroMsg);
+        return NextResponse.json({ ok: true });
+      }
+
+      // Publicar repuesto o suplencia y notificar a otros técnicos
+      const esRepuesto = text.startsWith('/repuesto');
+      const tipo = esRepuesto ? 'repuesto' : 'suplencia';
+      const descripcion = text.replace(/^\/(repuesto|suplencia)\s*/i, '').trim();
+
+      if (descripcion.length < 4) {
+        await sendMessage(
+          chatId,
+          `Escribe el detalle después del comando.\nEjemplo:\n<code>/${tipo} ${esRepuesto ? 'bomba de desagüe LG 16kg' : 'refrigeradora en Av. Chone hoy 4pm'}</code>`
+        );
+        return NextResponse.json({ ok: true });
+      }
+
+      const { data: nuevo } = await supabase
+        .from('marketplace_b2b')
+        .insert({
+          tecnico_id: from.id,
+          tipo,
+          descripcion,
+        })
+        .select('id')
+        .single();
+
+      await sendMessage(
+        chatId,
+        `✅ Publicado en el <b>Muro Privado B2B</b> (<b>#${nuevo?.id}</b>).\nSolo otros técnicos registrados pueden verlo.`
+      );
+
+      // Notificar por privado a los demás técnicos certificados (fuera del ojo de clientes)
+      const { data: otrosTecs } = await supabase
+        .from('tecnicos')
+        .select('telegram_id')
+        .eq('certificado', true)
+        .neq('telegram_id', from.id);
+
+      const icono = esRepuesto ? '🔩' : '🤝';
+      const alerta =
+        `${icono} <b>Alerta Red Técnica B2B (#${nuevo?.id})</b>\n` +
+        `Tipo: <b>${tipo.toUpperCase()}</b>\n` +
+        `Colega: <b>${from.first_name}</b>\n` +
+        `Detalle: ${descripcion}\n\n` +
+        `Responde al colega o revisa /muro.`;
+
+      for (const tec of otrosTecs || []) {
+        await sendMessage(tec.telegram_id, alerta);
+      }
+
       return NextResponse.json({ ok: true });
     }
 
