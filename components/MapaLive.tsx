@@ -74,6 +74,11 @@ export default function MapaLive() {
         { event: '*', schema: 'public', table: 'solicitudes' },
         cargarDatos
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'calificaciones' },
+        cargarDatos
+      )
       .subscribe();
 
     return () => {
@@ -84,6 +89,12 @@ export default function MapaLive() {
   const certificados = tecnicos.filter((t) => t.certificado).length;
   const enVerificacion = tecnicos.filter((t) => !t.certificado).length;
   const ultimaSolicitud = solicitudes[0];
+
+  const podio = [...tecnicos]
+    .filter((t) => t.certificado)
+    .sort((a, b) => (b.rating || 0) - (a.rating || 0) || b.avales_count - a.avales_count)
+    .slice(0, 3);
+  const medallas = ['🥇', '🥈', '🥉'];
 
   return (
     <div className="flex flex-col gap-4 p-4 h-[88vh]">
@@ -153,6 +164,9 @@ export default function MapaLive() {
                           {t.certificado ? '✅ Certificado' : '⏳ En verificación'}{' '}
                           ({t.avales_count}/3 avales)
                         </p>
+                        <p className="font-semibold text-amber-600">
+                          ⭐ {Number(t.rating || 0).toFixed(1)} / 5
+                        </p>
                         <p className="text-xs text-slate-600">
                           {t.especialidades?.join(', ')}
                         </p>
@@ -184,6 +198,32 @@ export default function MapaLive() {
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
               EN VIVO
             </span>
+          </div>
+
+          {/* Podio Top 3 Técnicos */}
+          <div className="mb-4 p-3 rounded-lg bg-slate-800/90 border border-amber-500/40">
+            <p className="text-xs font-bold uppercase tracking-wide text-amber-400 mb-2">
+              🏆 Podio de Técnicos (Top 3)
+            </p>
+            <div className="space-y-1.5">
+              {podio.length === 0 ? (
+                <p className="text-xs text-slate-400">Sin técnicos certificados aún.</p>
+              ) : (
+                podio.map((t, idx) => (
+                  <div
+                    key={t.telegram_id}
+                    className="flex items-center justify-between text-xs bg-slate-900/70 px-2.5 py-1.5 rounded border border-slate-700"
+                  >
+                    <span className="font-medium truncate">
+                      {medallas[idx]} {t.usuarios?.nombre || 'Técnico'}
+                    </span>
+                    <span className="text-amber-400 font-bold whitespace-nowrap ml-2">
+                      ⭐ {Number(t.rating || 0).toFixed(1)}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
 
           <div className="space-y-3">

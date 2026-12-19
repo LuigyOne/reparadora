@@ -23,15 +23,30 @@ async function sendMessage(chatId: number, text: string, extra: Record<string, a
 }
 
 async function clasificarFallaConIA(texto: string) {
+  const textoLower = texto.toLowerCase();
+  let electroFallback = 'lavadora';
+  if (textoLower.includes('refrig') || textoLower.includes('nevera') || textoLower.includes('hielo') || textoLower.includes('enfr')) {
+    electroFallback = 'refrigeradora';
+  } else if (textoLower.includes('secad')) {
+    electroFallback = 'secadora';
+  } else if (textoLower.includes('cocina') || textoLower.includes('hornilla') || textoLower.includes('gas')) {
+    electroFallback = 'cocina';
+  } else if (textoLower.includes('aire') || textoLower.includes('ac')) {
+    electroFallback = 'aire_acondicionado';
+  } else if (textoLower.includes('microond')) {
+    electroFallback = 'microondas';
+  } else if (textoLower.includes('licuad')) {
+    electroFallback = 'licuadora';
+  }
+
   const fallback = {
-    electrodomestico: 'lavadora',
+    electrodomestico: electroFallback,
     posible_falla: 'Revisión técnica general requerida',
     urgencia: 'media',
   };
 
   if (!GEMINI_API_KEY) return fallback;
 
-  // Cadena de modelos: si el primero falla o está saturado, salta al siguiente
   const modelos = [
     'gemini-2.5-flash',
     'gemini-2.0-flash',
@@ -81,7 +96,6 @@ Devuelve exactamente estas llaves:
     }
   }
 
-  // Si todos los modelos fallan, no devuelve undefined
   return fallback;
 }
 
@@ -149,6 +163,7 @@ export async function POST(req: Request) {
         `¡Hola <b>${from.first_name}</b>! Bienvenido a <b>ReparaDORA Santo Domingo</b>.\n\n` +
           `<b>¿Qué necesitas hoy?</b>\n` +
           `• Escríbeme la falla de tu equipo (ej: <i>"mi lavadora no centrifuga"</i>) y nuestra IA te diagnosticará.\n` +
+          `• Califica a un técnico (ej: <i>"Carlos 5 estrellas"</i>).\n` +
           `• Envía /tecnico si quieres registrarte o ver tu enlace para conseguir tus 3 avales.`
       );
       return NextResponse.json({ ok: true });
@@ -193,7 +208,6 @@ export async function POST(req: Request) {
         .update({ lat: latitude, lng: longitude })
         .eq('telegram_id', from.id);
 
-      // Buscar la última solicitud abierta del usuario para filtrar por electrodoméstico
       const { data: ultimaSol } = await supabase
         .from('solicitudes')
         .select('id, electrodomestico')
@@ -227,7 +241,7 @@ export async function POST(req: Request) {
       for (const t of tecnicos) {
         respuesta +=
           `<b>${t.nombre}</b> (${t.distancia_km} km)\n` +
-          `Avales: ${t.avales_count} | Rating: ${t.rating}\n` +
+          `Avales: ${t.avales_count} | Rating: ⭐ ${t.rating}\n` +
           `Tel: ${t.telefono || 'Vía Telegram'}\n\n`;
       }
 
@@ -235,6 +249,45 @@ export async function POST(req: Request) {
         reply_markup: { remove_keyboard: true },
       });
       return NextResponse.json({ ok: true });
+    }
+
+    // 4.5 Detección de calificaciones: ej. "Aníbal servicio 5 estrellas" o "Carlos 4 estrellas"
+    const matchEstrellas = text.match(/\b([1-5])\s*estrella/i);
+    if (matchEstrellas) {
+      const estrellas = parseInt(matchEstrellas[1], 10);
+
+      const { data: listaTecs } = await supabase
+        .from('tecnicos')
+        .select('telegram_id, rating, usuarios(nombre)');
+
+      const textoNorm = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const tecnicoEncontrado = (listaTecs || []).find((t: any) => {
+        const nombreRaw = t.usuarios?.nombre || '';
+        const primerNombre = nombreRaw.split(' ')[0].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        return primerNombre.length >= 3 && textoNorm.includes(primerNombre);
+      });
+
+      if (tecnicoEncontrado) {
+        await supabase.from('calificaciones').insert({
+          tecnico_telegram_id: tecnicoEncontrado.telegram_id,
+          cliente_telegram_id: from.id,
+          estrellas,
+          comentario: text,
+        });
+
+        const { data: actualizado } = await supabase
+          .from('tecnicos')
+          .select('rating')
+          .eq('telegram_id', tecnicoEncontrado.telegram_id)
+          .single();
+
+        await sendMessage(
+          chatId,
+          `⭐ ¡Gracias! Registraste <b>${estrellas} estrella(s)</b> para <b>${(tecnicoEncontrado as any).usuarios.nombre}</b>.\n` +
+            `Nuevo promedio: <b>${actualizado?.rating ?? estrellas}/5</b>`
+        );
+        return NextResponse.json({ ok: true });
+      }
     }
 
     // 5. Texto libre: Diagnóstico con IA y solicitud de ubicación
