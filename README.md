@@ -20,6 +20,20 @@
 
 ---
 
+## 📸 Capturas de pantalla
+
+### Dashboard Público y Muro Privado B2B
+| Mapa Público, KPIs y Podio Top 3 | Muro Técnico B2B (24h · FIFO) |
+| :---: | :---: |
+| ![Panel de Usuarios](screenshots/panelUsuarios.png) | ![Panel de Técnicos B2B](screenshots/panelTecnicos.png) |
+
+### Flujo en Telegram (`@ReparaDoraSD_bot`) y Avales
+| Registro / Diagnóstico | Ubicación y Recomendación | Muro B2B en Telegram | Aval verificado (3/3) |
+| :---: | :---: | :---: | :---: |
+| ![Telegram 1](screenshots/tele1.jpg) | ![Telegram 2](screenshots/tele2.jpg) | ![Telegram 3](screenshots/tele3.jpg) | ![Aval de técnico](screenshots/aval.jpg) |
+
+---
+
 ## 🎯 Problema y solución
 
 | Problema | Solución ReparaDORA |
