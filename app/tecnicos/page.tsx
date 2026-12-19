@@ -87,7 +87,7 @@ export default function PanelTecnicosB2B() {
         'id, tecnico_id, tipo, descripcion, estado, creado_en, tecnicos!marketplace_b2b_tecnico_id_fkey(usuarios(nombre))'
       )
       .gte('creado_en', hace24h)
-      .order('creado_en', { ascending: true });
+      .order('creado_en', { ascending: false });
 
     if (items) setAnuncios(items as any);
 
