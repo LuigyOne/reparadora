@@ -31,8 +31,14 @@ async function clasificarFallaConIA(texto: string) {
 
   if (!GEMINI_API_KEY) return fallback;
 
-  try {
-    const prompt = `Eres un asistente técnico de línea blanca (ReparaDORA) en Ecuador.
+  // Cadena de modelos: si el primero falla o está saturado, salta al siguiente
+  const modelos = [
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+    'gemini-1.5-flash-latest',
+  ];
+
+  const prompt = `Eres un asistente técnico de línea blanca (ReparaDORA) en Ecuador.
 Clasifica este problema de un cliente en JSON estricto sin markdown:
 "${texto}"
 
@@ -41,37 +47,42 @@ Devuelve exactamente estas llaves:
 - posible_falla: explicación corta en 1 frase
 - urgencia: "baja", "media" o "alta"`;
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${GEMINI_API_KEY}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json' },
-        }),
+  for (const modelo of modelos) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${GEMINI_API_KEY}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: 'application/json' },
+          }),
+        }
+      );
+
+      if (!res.ok) {
+        console.warn(`Modelo ${modelo} falló (HTTP ${res.status}), probando el siguiente...`);
+        continue;
       }
-    );
 
-    if (!res.ok) {
-      console.error('Error Gemini HTTP:', res.status, await res.text());
-      return fallback;
+      const data = await res.json();
+      const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!raw) continue;
+
+      const parsed = JSON.parse(raw);
+      return {
+        electrodomestico: parsed.electrodomestico || fallback.electrodomestico,
+        posible_falla: parsed.posible_falla || fallback.posible_falla,
+        urgencia: parsed.urgencia || fallback.urgencia,
+      };
+    } catch (e) {
+      console.warn(`Error con ${modelo}, probando siguiente:`, e);
     }
-
-    const data = await res.json();
-    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!raw) return fallback;
-
-    const parsed = JSON.parse(raw);
-    return {
-      electrodomestico: parsed.electrodomestico || fallback.electrodomestico,
-      posible_falla: parsed.posible_falla || fallback.posible_falla,
-      urgencia: parsed.urgencia || fallback.urgencia,
-    };
-  } catch (e) {
-    console.error('Error en clasificarFallaConIA:', e);
-    return fallback;
   }
+
+  // Si todos los modelos fallan, no devuelve undefined
+  return fallback;
 }
 
 export async function POST(req: Request) {
