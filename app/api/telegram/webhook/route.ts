@@ -23,13 +23,13 @@ async function sendMessage(chatId: number, text: string, extra: Record<string, a
 }
 
 async function clasificarFallaConIA(texto: string) {
-  if (!GEMINI_API_KEY) {
-    return {
-      electrodomestico: 'lavadora',
-      posible_falla: 'Revisión técnica general requerida',
-      urgencia: 'media',
-    };
-  }
+  const fallback = {
+    electrodomestico: 'lavadora',
+    posible_falla: 'Revisión técnica general requerida',
+    urgencia: 'media',
+  };
+
+  if (!GEMINI_API_KEY) return fallback;
 
   try {
     const prompt = `Eres un asistente técnico de línea blanca (ReparaDORA) en Ecuador.
@@ -53,15 +53,24 @@ Devuelve exactamente estas llaves:
       }
     );
 
+    if (!res.ok) {
+      console.error('Error Gemini HTTP:', res.status, await res.text());
+      return fallback;
+    }
+
     const data = await res.json();
-    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    return JSON.parse(raw);
-  } catch {
+    const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!raw) return fallback;
+
+    const parsed = JSON.parse(raw);
     return {
-      electrodomestico: 'lavadora',
-      posible_falla: 'Revisión técnica general requerida',
-      urgencia: 'media',
+      electrodomestico: parsed.electrodomestico || fallback.electrodomestico,
+      posible_falla: parsed.posible_falla || fallback.posible_falla,
+      urgencia: parsed.urgencia || fallback.urgencia,
     };
+  } catch (e) {
+    console.error('Error en clasificarFallaConIA:', e);
+    return fallback;
   }
 }
 
